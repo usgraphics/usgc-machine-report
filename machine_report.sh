@@ -345,12 +345,21 @@ if [ -z "$net_client_ip" ]; then
     net_client_ip=$(who am i 2>/dev/null | awk '{gsub(/[()]/, "", $5); print $5}')
 fi
 net_client_ip=${net_client_ip:-Not connected}
-net_dns_ip=()
-if [ -r /etc/resolv.conf ]; then
-    while IFS= read -r dns_ip; do
-        net_dns_ip+=("$dns_ip")
-    done < <(awk '$1 == "nameserver" {print $2}' /etc/resolv.conf)
+net_dns_servers=""
+if [ "$os_type" = Darwin ] && command -v scutil >/dev/null 2>&1; then
+    # macOS keeps scoped and supplemental resolvers outside resolv.conf.
+    net_dns_info=$(LC_ALL=C scutil --dns 2>/dev/null) || net_dns_info=""
+    net_dns_servers=$(awk '
+        $1 ~ /^nameserver\[[0-9]+\]$/ && $2 == ":" && NF >= 3 {print $3}
+    ' <<< "$net_dns_info")
 fi
+if [ -z "$net_dns_servers" ] && [ -r /etc/resolv.conf ]; then
+    net_dns_servers=$(awk '$1 == "nameserver" && NF >= 2 {print $2}' /etc/resolv.conf)
+fi
+net_dns_ip=()
+while IFS= read -r dns_ip; do
+    net_dns_ip+=("$dns_ip")
+done < <(awk 'NF && !seen[$0]++' <<< "$net_dns_servers")
 
 # CPU Information
 cpu_model="" cpu_hypervisor="" cpu_cores="" cpu_sockets="" cpu_freq_mhz=""

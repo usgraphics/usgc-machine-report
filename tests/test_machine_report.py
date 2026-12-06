@@ -308,6 +308,46 @@ class ReportTests(unittest.TestCase):
                                  "    inet6 2001:db8::12 prefixlen 64"})
         self.assertEqual(self.report()["MACHINE IP"], "2001:db8::12")
 
+    def test_macos_dns_uses_scutil_and_removes_duplicates(self):
+        self.platform("Darwin")
+        self.system_file("/etc/resolv.conf", "nameserver 192.0.2.99\n")
+        self.command("scutil", {"--dns":
+            "DNS configuration\nresolver #1\n"
+            "  search domain[0] : example.test\n"
+            "  nameserver[0] : 192.0.2.53\n"
+            "  nameserver[1] : 2001:db8::53\n"
+            "resolver #2\n  nameserver[0] : fe80::1%en0\n"
+            "DNS configuration (for scoped queries)\n"
+            "resolver #1\n  nameserver[0] : 192.0.2.53\n"
+            "  nameserver[1] : 2001:db8::53\n"})
+        rows = self.report()
+        self.assertEqual([value for name, value in rows.items() if name.startswith("DNS")],
+                         ["192.0.2.53", "2001:db8::53", "fe80::1%en0"])
+
+    def test_macos_dns_falls_back_to_resolv_conf(self):
+        self.platform("Darwin")
+        self.system_file("/etc/resolv.conf",
+                         "# Local resolver\nnameserver 192.0.2.53\n"
+                         "nameserver 192.0.2.53\nnameserver 2001:db8::53\n"
+                         "nameserver\n")
+        for response in (None, "", "No DNS configuration available", "nameserver[0] :",
+                         ("nameserver[0] : 192.0.2.99", 1)):
+            with self.subTest(response=response):
+                if response is not None:
+                    self.command("scutil", {"--dns": response})
+                rows = self.report()
+                self.assertEqual([value for name, value in rows.items() if name.startswith("DNS")],
+                                 ["192.0.2.53", "2001:db8::53"])
+        (self.root / "etc/resolv.conf").unlink()
+        self.assertFalse(any(name.startswith("DNS") for name in self.report()))
+
+    def test_linux_dns_ignores_scutil(self):
+        self.linux()
+        self.command("scutil", {"--dns": "nameserver[0] : 192.0.2.99"})
+        rows = self.report()
+        self.assertEqual(rows["DNS  IP 1"], "192.0.2.53")
+        self.assertEqual(rows["DNS  IP 2"], "2001:db8::53")
+
     def test_never_logged_in(self):
         self.command("lastlog", {"-u tester": "Username Port From Latest\n"
                                 "tester **Never logged in**"})
