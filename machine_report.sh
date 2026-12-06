@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # TR-100 Machine Report
 # Copyright © 2024, U.S. Graphics, LLC. BSD-3-Clause License.
 
@@ -47,9 +47,10 @@ set_current_len() {
         "$net_client_ip"                                         \
         "$net_current_user"                                      \
         "$cpu_model"                                             \
-        "$cpu_cores_per_socket vCPU(s) / $cpu_sockets Socket(s)" \
+        "${net_dns_ip[@]}"                                       \
+        "$cpu_topology"                                         \
         "$cpu_hypervisor"                                        \
-        "$cpu_freq GHz"                                          \
+        "$cpu_freq"                                              \
         "$cpu_1min_bar_graph"                                    \
         "$cpu_5min_bar_graph"                                    \
         "$cpu_15min_bar_graph"                                   \
@@ -216,88 +217,250 @@ bar_graph() {
 }
 
 get_ip_addr() {
-    # Initialize variables
-    ipv4_address=""
-    ipv6_address=""
+    local ipv4_address="" ipv6_address="" interfaces
 
-    # Check if ifconfig command exists
-    if command -v ifconfig &> /dev/null; then
-        # Try to get IPv4 address using ifconfig
-        ipv4_address=$(ifconfig | awk '
-            /^[a-z]/ {iface=$1}
-            iface != "lo:" && iface !~ /^docker/ && /inet / && !found_ipv4 {found_ipv4=1; print $2}')
-
-        # If IPv4 address not available, try IPv6 using ifconfig
+    if command -v ip >/dev/null 2>&1; then
+        ipv4_address=$(ip -o -4 addr show 2>/dev/null | awk '
+            $2 !~ /^lo[0-9]*$/ && $2 !~ /^docker/ {
+                split($4, a, "/"); if (!found++) print a[1]
+            }')
         if [ -z "$ipv4_address" ]; then
-            ipv6_address=$(ifconfig | awk '
-                /^[a-z]/ {iface=$1}
-                iface != "lo:" && iface !~ /^docker/ && /inet6 / && !found_ipv6 {found_ipv6=1; print $2}')
-        fi
-    elif command -v ip &> /dev/null; then
-        # Try to get IPv4 address using ip addr
-        ipv4_address=$(ip -o -4 addr show | awk '
-            $2 != "lo" && $2 !~ /^docker/ {split($4, a, "/"); if (!found_ipv4++) print a[1]}')
-
-        # If IPv4 address not available, try IPv6 using ip addr
-        if [ -z "$ipv4_address" ]; then
-            ipv6_address=$(ip -o -6 addr show | awk '
-                $2 != "lo" && $2 !~ /^docker/ {split($4, a, "/"); if (!found_ipv6++) print a[1]}')
+            ipv6_address=$(ip -o -6 addr show scope global 2>/dev/null | awk '
+                $2 !~ /^lo[0-9]*$/ && $2 !~ /^docker/ {
+                    split($4, a, "/"); if (!found++) print a[1]
+                }')
         fi
     fi
 
-    # If neither IPv4 nor IPv6 address is available, assign "No IP found"
-    if [ -z "$ipv4_address" ] && [ -z "$ipv6_address" ]; then
-        ip_address="No IP found"
-    else
-        # Prioritize IPv4 if available, otherwise use IPv6
-        ip_address="${ipv4_address:-$ipv6_address}"
+    if [ -z "$ipv4_address$ipv6_address" ] && command -v ifconfig >/dev/null 2>&1; then
+        interfaces=$(ifconfig 2>/dev/null)
+        ipv4_address=$(awk '
+            /^[^[:space:]]/ {iface=$1; sub(/:$/, "", iface)}
+            iface !~ /^lo[0-9]*$/ && iface !~ /^docker/ && /inet / {
+                address=$2; sub(/^addr:/, "", address)
+                if (address !~ /^127[.]/ && !found++) print address
+            }' <<< "$interfaces")
+        if [ -z "$ipv4_address" ]; then
+            ipv6_address=$(awk '
+                /^[^[:space:]]/ {iface=$1; sub(/:$/, "", iface)}
+                iface !~ /^lo[0-9]*$/ && iface !~ /^docker/ && /inet6 / {
+                    address=($2 == "addr:" ? $3 : $2); sub(/\/.*/, "", address)
+                    if (address != "::1" && address !~ /^fe80:/ && !found++) print address
+                }' <<< "$interfaces")
+        fi
     fi
 
-    printf '%s' "$ip_address"
+    printf '%s' "${ipv4_address:-${ipv6_address:-No IP found}}"
+}
+
+# sysctl keys vary between macOS and BSDs; try the supported names in order.
+read_sysctl() {
+    local key value
+    command -v sysctl >/dev/null 2>&1 || return
+    for key in "$@"; do
+        value=$(LC_ALL=C sysctl -n "$key" 2>/dev/null) || continue
+        if [ -n "$value" ]; then
+            printf '%s' "$value"
+            return
+        fi
+    done
 }
 
 # Operating System Information
-source /etc/os-release
-os_name="${ID^} ${VERSION} ${VERSION_CODENAME^}"
-os_kernel=$({ uname; uname -r; } | tr '\n' ' ')
+os_type=$(uname -s)
+os_kernel="$os_type $(uname -r)"
+os_name=$os_kernel
+case "$os_type" in
+    Linux)
+        for release_file in /etc/os-release /usr/lib/os-release; do
+            if [ -r "$release_file" ]; then
+                os_name=$(
+                    unset PRETTY_NAME NAME VERSION VERSION_ID
+                    # shellcheck disable=SC1090
+                    . "$release_file"
+                    os_version=${VERSION:-$VERSION_ID}
+                    printf '%s' "${PRETTY_NAME:-${NAME:-Linux}${os_version:+ $os_version}}"
+                )
+                break
+            fi
+        done
+        ;;
+    Darwin)
+        if command -v sw_vers >/dev/null 2>&1; then
+            os_product=$(sw_vers -productName 2>/dev/null)
+            os_version=$(sw_vers -productVersion 2>/dev/null)
+            if [ -n "$os_product" ]; then
+                os_name="$os_product${os_version:+ $os_version}"
+            fi
+        fi
+        ;;
+    FreeBSD)
+        if command -v freebsd-version >/dev/null 2>&1; then
+            os_version=$(freebsd-version -u 2>/dev/null)
+            os_name="FreeBSD ${os_version:-$(uname -r)}"
+        fi
+        ;;
+esac
 
 # Network Information
-net_current_user=$(whoami)
-if ! [ "$(command -v hostname)" ]; then
-    net_hostname=$(grep -w "$(uname -n)" /etc/hosts | awk '{print $2}' | head -n 1)
-else
-    net_hostname=$(hostname -f)
-fi
-
-if [ -z "$net_hostname" ]; then net_hostname="Not Defined"; fi
+net_current_user=$(id -un 2>/dev/null)
+net_current_user=${net_current_user:-${USER:-N/A}}
+net_hostname=$(hostname -f 2>/dev/null)
+if [ -z "$net_hostname" ]; then net_hostname=$(hostname 2>/dev/null); fi
+if [ -z "$net_hostname" ]; then net_hostname=$(uname -n); fi
+net_hostname=${net_hostname:-Not Defined}
 
 net_machine_ip=$(get_ip_addr)
-net_client_ip=$(who am i | awk '{print $5}' | tr -d '()')
+net_client_ip=${SSH_CONNECTION%% *}
+if [ -z "$net_client_ip" ]; then net_client_ip=${SSH_CLIENT%% *}; fi
 if [ -z "$net_client_ip" ]; then
-    net_client_ip="Not connected"
+    net_client_ip=$(who am i 2>/dev/null | awk '{gsub(/[()]/, "", $5); print $5}')
 fi
-net_dns_ip=($(grep '^nameserver [0-9.]' /etc/resolv.conf | awk '{print $2}'))
+net_client_ip=${net_client_ip:-Not connected}
+net_dns_ip=()
+if [ -r /etc/resolv.conf ]; then
+    while IFS= read -r dns_ip; do
+        net_dns_ip+=("$dns_ip")
+    done < <(awk '$1 == "nameserver" {print $2}' /etc/resolv.conf)
+fi
 
 # CPU Information
-cpu_model="$(lscpu | grep 'Model name' | grep -v 'BIOS' | cut -f 2 -d ':' | awk '{print $1 " "  $2 " " $3 " " $4}')"
-cpu_hypervisor="$(lscpu | grep 'Hypervisor vendor' | cut -f 2 -d ':' | awk '{$1=$1}1')"
-if [ -z "$cpu_hypervisor" ]; then
-    cpu_hypervisor="Bare Metal"
+cpu_model="" cpu_hypervisor="" cpu_cores="" cpu_sockets="" cpu_freq_mhz=""
+case "$os_type" in
+    Linux)
+        if command -v lscpu >/dev/null 2>&1; then
+            cpu_info=$(LC_ALL=C lscpu 2>/dev/null)
+            cpu_model=$(awk -F: '$1 == "Model name" {sub(/^[[:space:]]+/, "", $2); print $2; exit}' <<< "$cpu_info")
+            cpu_hypervisor=$(awk -F: '$1 == "Hypervisor vendor" {sub(/^[[:space:]]+/, "", $2); print $2; exit}' <<< "$cpu_info")
+            cpu_cores=$(awk -F: '$1 == "CPU(s)" {print $2 + 0; exit}' <<< "$cpu_info")
+            cpu_sockets=$(awk -F: '$1 == "Socket(s)" {print $2 + 0; exit}' <<< "$cpu_info")
+            cpu_freq_mhz=$(awk -F: '$1 == "CPU max MHz" {print $2 + 0; exit}' <<< "$cpu_info")
+            if [ -n "$cpu_info" ]; then cpu_hypervisor=${cpu_hypervisor:-Bare Metal}; fi
+        fi
+        if [ -r /proc/cpuinfo ]; then
+            if [ -z "$cpu_model" ]; then
+                cpu_model=$(awk -F: '/^(model name|Hardware|Processor)[[:space:]]*:/ {
+                    sub(/^[[:space:]]+/, "", $2); print $2; exit
+                }' /proc/cpuinfo)
+            fi
+            if [ -z "$cpu_cores" ]; then
+                cpu_cores=$(awk '/^processor[[:space:]]*:/ {n++} END {if (n) print n}' /proc/cpuinfo)
+            fi
+            if [ -z "$cpu_sockets" ]; then
+                cpu_sockets=$(awk -F: '/^physical id[[:space:]]*:/ {sockets[$2]=1}
+                    END {for (id in sockets) n++; if (n) print n}' /proc/cpuinfo)
+            fi
+            cpu_current_mhz=$(awk -F: '/^cpu MHz[[:space:]]*:/ {print $2 + 0; exit}' /proc/cpuinfo)
+            cpu_freq_mhz=${cpu_current_mhz:-$cpu_freq_mhz}
+        fi
+        ;;
+    Darwin|FreeBSD|OpenBSD|NetBSD|DragonFly)
+        cpu_model=$(read_sysctl machdep.cpu.brand_string hw.model)
+        cpu_cores=$(read_sysctl hw.logicalcpu hw.ncpu)
+        cpu_sockets=$(read_sysctl hw.packages)
+        cpu_freq_hz=$(read_sysctl hw.cpufrequency)
+        if is_number "$cpu_freq_hz"; then
+            cpu_freq_mhz=$(LC_ALL=C awk -v hz="$cpu_freq_hz" 'BEGIN {print hz / 1000000}')
+        else
+            cpu_freq_mhz=$(read_sysctl dev.cpu.0.freq hw.clockrate hw.cpuspeed)
+        fi
+        cpu_guest=$(read_sysctl kern.vm_guest kern.hv_vmm_present)
+        case "$cpu_guest" in
+            none|0) cpu_hypervisor="Bare Metal" ;;
+            1) cpu_hypervisor="Virtual Machine" ;;
+            *) cpu_hypervisor=$cpu_guest ;;
+        esac
+        ;;
+esac
+if ! is_number "$cpu_cores" || [ "$cpu_cores" = 0 ]; then
+    cpu_cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null)
+fi
+cpu_model=${cpu_model:-$(uname -m)}
+cpu_hypervisor=${cpu_hypervisor:-N/A}
+cpu_topology="N/A"
+if is_number "$cpu_cores" && [ "$cpu_cores" != 0 ]; then
+    cpu_topology="$cpu_cores vCPU(s)"
+    if is_number "$cpu_sockets" && [ "$cpu_sockets" != 0 ]; then
+        cpu_topology+=" / $cpu_sockets Socket(s)"
+    fi
+fi
+cpu_freq="N/A"
+if is_number "$cpu_freq_mhz"; then
+    cpu_freq=$(LC_ALL=C awk -v mhz="$cpu_freq_mhz" 'BEGIN {
+        if (mhz > 0) printf "%.2f GHz", mhz / 1000; else printf "N/A"
+    }')
 fi
 
-cpu_cores="$(nproc --all)"
-cpu_cores_per_socket="$(lscpu | grep 'Core(s) per socket' | cut -f 2 -d ':'| awk '{$1=$1}1')"
-cpu_sockets="$(lscpu | grep 'Socket(s)' | cut -f 2 -d ':' | awk '{$1=$1}1')"
-cpu_freq="$(grep 'cpu MHz' /proc/cpuinfo | cut -f 2 -d ':' | awk 'NR==1 { printf "%.2f", $1 / 1000 }')" # Convert from M to G units
+# Load averages: procfs on Linux, sysctl on BSDs, then portable uptime output.
+uptime_info=$(LC_ALL=C uptime 2>/dev/null)
+load_avg_1min="" load_avg_5min="" load_avg_15min=""
+if [ "$os_type" = Linux ] && [ -r /proc/loadavg ]; then
+    read -r load_avg_1min load_avg_5min load_avg_15min _ < /proc/loadavg
+elif [ "$os_type" != Linux ]; then
+    read -r load_avg_1min load_avg_5min load_avg_15min < <(
+        read_sysctl vm.loadavg | awk '{gsub(/[{}]/, ""); print $1, $2, $3}')
+fi
+if ! is_number "$load_avg_1min"; then
+    read -r load_avg_1min load_avg_5min load_avg_15min < <(
+        awk '/load averages?:/ {
+            sub(/^.*load averages?:[[:space:]]*/, ""); gsub(/,/, ""); print $1, $2, $3
+        }' <<< "$uptime_info")
+fi
 
-load_avg_1min=$(uptime | awk -F'load average: ' '{print $2}' | cut -d ',' -f1 | tr -d ' ')
-load_avg_5min=$(uptime | awk -F'load average: ' '{print $2}' | cut -d ',' -f2 | tr -d ' ')
-load_avg_15min=$(uptime| awk -F'load average: ' '{print $2}' | cut -d ',' -f3 | tr -d ' ')
-
-# Memory Information
-mem_total=$(grep 'MemTotal' /proc/meminfo | awk '{print $2}')
-mem_available=$(grep 'MemAvailable' /proc/meminfo | awk '{print $2}')
-mem_used=$((mem_total - mem_available))
+# Memory Information (KiB internally; available memory is a platform estimate).
+mem_total="" mem_available="" mem_used=""
+case "$os_type" in
+    Linux)
+        if [ -r /proc/meminfo ]; then
+            read -r mem_total mem_available < <(LC_ALL=C awk '
+                {memory[$1]=$2}
+                END {
+                    if (!("MemTotal:" in memory)) exit
+                    printf "%.0f", memory["MemTotal:"]
+                    if ("MemAvailable:" in memory) available=memory["MemAvailable:"]
+                    else if ("MemFree:" in memory)
+                        available=memory["MemFree:"] + memory["Buffers:"] + memory["Cached:"] + memory["SReclaimable:"] - memory["Shmem:"]
+                    else exit
+                    printf " %.0f\n", (available < 0 ? 0 : available)
+                }' /proc/meminfo)
+        fi
+        ;;
+    Darwin)
+        mem_bytes=$(read_sysctl hw.memsize)
+        mem_available=$(LC_ALL=C vm_stat 2>/dev/null | awk '
+            NR == 1 {for (i=1; i<=NF; i++) if ($i == "of") pagesize=$(i+1)}
+            /^Pages (free|inactive|speculative):/ {gsub(/[.]/, "", $NF); pages+=$NF; found=1}
+            END {if (pagesize > 0 && found) printf "%.0f", pages * pagesize / 1024}')
+        ;;
+    FreeBSD|DragonFly)
+        mem_bytes=$(read_sysctl hw.physmem hw.realmem)
+        mem_pagesize=$(read_sysctl vm.stats.vm.v_page_size hw.pagesize)
+        mem_free_pages=$(read_sysctl vm.stats.vm.v_free_count)
+        mem_inactive_pages=$(read_sysctl vm.stats.vm.v_inactive_count)
+        mem_cache_pages=$(read_sysctl vm.stats.vm.v_cache_count)
+        if is_number "$mem_pagesize" && is_number "$mem_free_pages"; then
+            mem_available=$(LC_ALL=C awk -v size="$mem_pagesize" -v free="$mem_free_pages" \
+                -v inactive="$mem_inactive_pages" -v cache="$mem_cache_pages" \
+                'BEGIN {printf "%.0f", (free + inactive + cache) * size / 1024}')
+        fi
+        ;;
+    OpenBSD|NetBSD)
+        mem_bytes=$(read_sysctl hw.physmem64 hw.physmem)
+        mem_pagesize=$(read_sysctl hw.pagesize)
+        if ! is_number "$mem_pagesize"; then mem_pagesize=$(getconf PAGESIZE 2>/dev/null); fi
+        mem_available=$(LC_ALL=C vmstat -s 2>/dev/null | awk -v size="$mem_pagesize" '
+            /pages (free|inactive)$/ {pages+=$1; found=1}
+            /bytes per page$/ {size=$1}
+            END {if (size > 0 && found) printf "%.0f", pages * size / 1024}')
+        ;;
+esac
+if [ "$os_type" != Linux ] && is_number "$mem_bytes"; then
+    mem_total=$(LC_ALL=C awk -v bytes="$mem_bytes" 'BEGIN {printf "%.0f", bytes / 1024}')
+fi
+if is_number "$mem_total" && is_number "$mem_available"; then
+    mem_used=$(LC_ALL=C awk -v total="$mem_total" -v available="$mem_available" '
+        BEGIN {if (available > total) available=total; printf "%.0f", total - available}')
+fi
 mem_usage=$(format_usage "$mem_used" "$mem_total" 1048576)
 
 # Disk Information
@@ -318,22 +481,58 @@ else
 fi
 
 # Last login and Uptime
-last_login=$(lastlog -u "$USER")
-last_login_ip=$(echo "$last_login" | awk 'NR==2 {print $3}')
-
-# Check if last_login_ip is an IP address
-if [[ "$last_login_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+last_login="" last_login_ip="" last_login_time="N/A"
+if command -v lastlog >/dev/null 2>&1; then
+    last_login=$(LC_ALL=C lastlog -u "$net_current_user" 2>/dev/null)
+elif command -v last >/dev/null 2>&1; then
+    last_login=$(LC_ALL=C last -1 "$net_current_user" 2>/dev/null)
+fi
+if [[ "$last_login" == *'**Never logged in**'* ]]; then
+    last_login_time="Never logged in"
+elif [ -n "$last_login" ]; then
+    IFS='|' read -r last_login_ip last_login_time < <(awk -v user="$net_current_user" '
+        $1 == user {
+            for (i=2; i<=NF; i++) {
+                if ($i ~ /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)$/) {
+                    host=(i > 3 ? $(i-1) : "")
+                    date=$(i+1) " " $(i+2) " " $(i+3)
+                    if ($(i+5) ~ /^[0-9][0-9][0-9][0-9]$/) date=date " " $(i+5)
+                    print host "|" date; exit
+                }
+            }
+        }' <<< "$last_login")
+    last_login_time=${last_login_time:-N/A}
+fi
+if [[ "$last_login_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ || "$last_login_ip" == *:* ]]; then
     last_login_ip_present=1
-    last_login_time=$(echo "$last_login" | awk 'NR==2 {print $6, $7, $10, $8}')
-else
-    last_login_time=$(echo "$last_login" | awk 'NR==2 {print $4, $5, $8, $6}')
-    # Check for **Never logged in** edge case
-    if [ "$last_login_time" = "in**" ]; then
-        last_login_time="Never logged in"
-    fi
 fi
 
-sys_uptime=$(uptime -p | sed 's/up\s*//; s/\s*day\(s*\)/d/; s/\s*hour\(s*\)/h/; s/\s*minute\(s*\)/m/')
+uptime_seconds=""
+if [ "$os_type" = Linux ] && [ -r /proc/uptime ]; then
+    read -r uptime_seconds _ < /proc/uptime
+else
+    boot_seconds=$(read_sysctl kern.boottime | awk '
+        /^[0-9]+$/ {print; exit}
+        {for (i=1; i<=NF; i++) if ($i == "sec") {gsub(/,/, "", $(i+2)); print $(i+2); exit}}')
+    if is_number "$boot_seconds"; then
+        uptime_seconds=$(LC_ALL=C awk -v now="$(date +%s)" -v boot="$boot_seconds" '
+            BEGIN {if (now >= boot) printf "%.0f", now - boot}')
+    fi
+fi
+if is_number "$uptime_seconds"; then
+    sys_uptime=$(LC_ALL=C awk -v seconds="$uptime_seconds" 'BEGIN {
+        days=int(seconds / 86400); hours=int(seconds / 3600) % 24; minutes=int(seconds / 60) % 60
+        if (days) printf "%dd ", days
+        if (hours) printf "%dh ", hours
+        printf "%dm", minutes
+    }')
+else
+    sys_uptime=$(awk '/[[:space:]]up[[:space:]]/ {
+        sub(/^.*[[:space:]]up[[:space:]]+/, "")
+        sub(/,[[:space:]]*[0-9]+[[:space:]]+users?.*$/, ""); print
+    }' <<< "$uptime_info")
+    sys_uptime=${sys_uptime:-N/A}
+fi
 
 # Set current length before graphs get calculated
 set_current_len
@@ -364,15 +563,15 @@ PRINT_DATA "MACHINE IP" "$net_machine_ip"
 PRINT_DATA "CLIENT  IP" "$net_client_ip"
 
 for dns_num in "${!net_dns_ip[@]}"; do
-    PRINT_DATA "DNS  IP $(($dns_num + 1))" "${net_dns_ip[dns_num]}"
+    PRINT_DATA "DNS  IP $((dns_num + 1))" "${net_dns_ip[dns_num]}"
 done
 
 PRINT_DATA "USER" "$net_current_user"
 PRINT_DIVIDER
 PRINT_DATA "PROCESSOR" "$cpu_model"
-PRINT_DATA "CORES" "$cpu_cores_per_socket vCPU(s) / $cpu_sockets Socket(s)"
+PRINT_DATA "CORES" "$cpu_topology"
 PRINT_DATA "HYPERVISOR" "$cpu_hypervisor"
-PRINT_DATA "CPU FREQ" "$cpu_freq GHz"
+PRINT_DATA "CPU FREQ" "$cpu_freq"
 PRINT_GRAPH "LOAD  1m" "$cpu_1min_bar_graph"
 PRINT_GRAPH "LOAD  5m" "$cpu_5min_bar_graph"
 PRINT_GRAPH "LOAD 15m" "$cpu_15min_bar_graph"
