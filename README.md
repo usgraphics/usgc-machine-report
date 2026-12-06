@@ -48,6 +48,17 @@ or `/bin/bash`. Python is only needed for checks.
 PRs to `master` and pushes to `master` run `make check` on Linux and macOS.
 PR titles must use Conventional Commits, such as `fix: correct memory usage`.
 
+## Releases
+
+Require both lint/test checks before merging into `master`. Squash-merge using the
+checked PR title: `fix:` releases a patch, `feat:` a minor, and `!` or
+`BREAKING CHANGE:` a major. Other types normally don't trigger a release.
+
+After a successful `master` check, semantic-release tags a version, updates
+`CHANGELOG.md`, and publishes a GitHub release with `machine_report.sh` attached.
+Add a repo-scoped PAT as `SEMANTIC_RELEASE_TOKEN` with Contents read/write access;
+its owner must be allowed to push the changelog commit under your branch rules.
+
 ## License
 
 [BSD-3-Clause](LICENSE). Copyright © 2024, U.S. Graphics, LLC.
