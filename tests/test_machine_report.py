@@ -95,11 +95,14 @@ class ReportTests(unittest.TestCase):
         self.command("lastlog", {"-u tester": "Username Port From Latest\n"
                                 "tester pts/0 2001:db8::10 Fri Nov 1 10:20:30 +0000 2024"})
 
-    def report(self):
-        # Redirect only OS data paths in a test copy, leaving deployment unchanged.
+    def report(self, column_width=None):
+        # Redirect OS data paths in a test copy, leaving deployment unchanged.
         source = SOURCE
         for path in SYSTEM_FILES:
             source = source.replace(path, str(self.root / path.lstrip("/")))
+        if column_width is not None:
+            # Exercise renderer boundaries while MAX_DATA_LEN remains unchanged.
+            source = source.replace("\nset_current_len\n", f"\nCURRENT_LEN={column_width}\n")
         result = subprocess.run([BASH], input=source, env=self.env,
                                 text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -309,6 +312,41 @@ class ReportTests(unittest.TestCase):
         self.command("lastlog", {"-u tester": "Username Port From Latest\n"
                                 "tester **Never logged in**"})
         self.assertEqual(self.report()["LAST LOGIN"], "Never logged in")
+
+    def test_linux_without_lastlog_uses_last(self):
+        self.linux()
+        (self.bin / "lastlog").unlink()
+        self.command("last", {
+            "-1 tester": "tester pts/0 192.0.2.20 Fri Nov 1 10:20 - 11:20 (01:00)\n"
+                         "\nwtmp begins Fri Nov 1 00:00:00 2024",
+        })
+        rows = self.report()
+        self.assertEqual(rows["LAST LOGIN"], "Nov 1 10:20")
+        self.assertEqual(rows[""], "192.0.2.20")
+
+    def test_linux_without_login_tools(self):
+        self.linux()
+        (self.bin / "lastlog").unlink()
+        rows = self.report()
+        self.assertEqual(rows["LAST LOGIN"], "N/A")
+        self.assertNotIn("", rows)
+
+    def test_data_and_graphs_at_column_boundaries(self):
+        # Upstream #23/#25: exact-fit data and graphs must survive truncation rules.
+        self.linux()
+        for locale in (UTF8_LOCALE, "C"):
+            self.env["LC_ALL"] = locale
+            for width in (20, 31, 32):
+                for size in (width - 1, width, width + 1, width + 20):
+                    with self.subTest(locale=locale, width=width, size=size):
+                        value = "x" * size
+                        self.command("hostname", {"-f": value})
+                        rows = self.report(column_width=width)
+                        expected = value if size <= width else "x" * (width - 3) + "..."
+                        self.assertEqual(rows["HOSTNAME"], expected)
+                        for name in ("LOAD  1m", "LOAD  5m", "LOAD 15m", "DISK USAGE", "USAGE"):
+                            self.assertEqual(len(rows[name]), width, name)
+                            self.assertLessEqual(set(rows[name]), {"█", "░"}, name)
 
     def test_long_values_remain_aligned(self):
         self.command("hostname", {"-f": "a-very-long-hostname-that-exceeds-the-report-width.test"})
