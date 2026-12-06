@@ -353,6 +353,57 @@ class ReportTests(unittest.TestCase):
                                 "tester **Never logged in**"})
         self.assertEqual(self.report()["LAST LOGIN"], "Never logged in")
 
+    def test_linux_prefers_lastlog2(self):
+        self.linux()
+        for host in ("192.0.2.21", "2001:db8::21", ""):
+            with self.subTest(host=host):
+                self.command("lastlog2", {"-u tester": "Username Port From Latest\n"
+                             f"tester pts/1 {host} Sun Dec 6 11:22:33 +0000 2026"})
+                rows = self.report()
+                self.assertEqual(rows["LAST LOGIN"], "Dec 6 11:22:33 2026")
+                if host:
+                    self.assertEqual(rows[""], host)
+                else:
+                    self.assertNotIn("", rows)
+        (self.bin / "lastlog").unlink()
+        self.assertEqual(self.report()["LAST LOGIN"], "Dec 6 11:22:33 2026")
+
+    def test_linux_lastlog2_never_logged_in(self):
+        self.linux()
+        self.command("lastlog2", {"-u tester": "Username Port From Latest\n"
+                                 "tester **Never logged in**"})
+        rows = self.report()
+        self.assertEqual(rows["LAST LOGIN"], "Never logged in")
+        self.assertNotIn("", rows)
+
+    def test_linux_lastlog2_falls_back_on_unusable_records(self):
+        self.command("last", {"-1 tester":
+            "tester pts/0 192.0.2.20 Fri Nov 1 10:21 - 11:20 (00:59)\n"
+            "\nwtmp begins Fri Nov 1 00:00:00 2024"})
+        for response in ("", "Username Port From Latest", "tester pts/1 (unknown)",
+                         "other-user **Never logged in**",
+                         ("tester pts/1 192.0.2.21 Sun Dec 6 11:22:33 +0000 2026", 1)):
+            with self.subTest(response=response):
+                self.linux()
+                self.command("lastlog2", {"-u tester": response})
+                rows = self.report()
+                self.assertEqual(rows["LAST LOGIN"], "Nov 1 10:20:30 2024")
+                self.assertEqual(rows[""], "2001:db8::10")
+                self.command("lastlog", {"-u tester": ("Cannot read login database", 1)})
+                rows = self.report()
+                self.assertEqual(rows["LAST LOGIN"], "Nov 1 10:21")
+                self.assertEqual(rows[""], "192.0.2.20")
+        (self.bin / "last").unlink()
+        rows = self.report()
+        self.assertEqual(rows["LAST LOGIN"], "N/A")
+        self.assertNotIn("", rows)
+
+    def test_macos_login_ignores_lastlog2(self):
+        self.platform("Darwin")
+        self.command("lastlog2", {"-u tester": "tester **Never logged in**"})
+        self.command("last", {"-1 tester": "tester ttys000 Fri Nov 1 10:20 still logged in"})
+        self.assertEqual(self.report()["LAST LOGIN"], "Nov 1 10:20")
+
     def test_linux_without_lastlog_uses_last(self):
         self.linux()
         (self.bin / "lastlog").unlink()

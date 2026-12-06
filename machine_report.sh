@@ -525,17 +525,23 @@ else
 fi
 
 # Last login and Uptime
-last_login="" last_login_ip="" last_login_time="N/A"
-if command -v lastlog >/dev/null 2>&1; then
-    last_login=$(LC_ALL=C lastlog -u "$net_current_user" 2>/dev/null)
-elif command -v last >/dev/null 2>&1; then
-    last_login=$(LC_ALL=C last -1 "$net_current_user" 2>/dev/null)
+last_login="" last_login_ip="" last_login_time=""
+last_login_tools=(lastlog last)
+if [ "$os_type" = Linux ]; then
+    last_login_tools=(lastlog2 "${last_login_tools[@]}")
 fi
-if [[ "$last_login" == *'**Never logged in**'* ]]; then
-    last_login_time="Never logged in"
-elif [ -n "$last_login" ]; then
+for login_tool in "${last_login_tools[@]}"; do
+    command -v "$login_tool" >/dev/null 2>&1 || continue
+    if [ "$login_tool" = last ]; then
+        last_login=$(LC_ALL=C last -1 "$net_current_user" 2>/dev/null) || continue
+    else
+        last_login=$(LC_ALL=C "$login_tool" -u "$net_current_user" 2>/dev/null) || continue
+    fi
     IFS='|' read -r last_login_ip last_login_time < <(awk -v user="$net_current_user" '
         $1 == user {
+            if (index($0, "**Never logged in**")) {
+                print "|Never logged in"; exit
+            }
             for (i=2; i<=NF; i++) {
                 if ($i ~ /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)$/) {
                     host=(i > 3 ? $(i-1) : "")
@@ -545,8 +551,9 @@ elif [ -n "$last_login" ]; then
                 }
             }
         }' <<< "$last_login")
-    last_login_time=${last_login_time:-N/A}
-fi
+    if [ -n "$last_login_time" ]; then break; fi
+done
+last_login_time=${last_login_time:-N/A}
 if [[ "$last_login_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ || "$last_login_ip" == *:* ]]; then
     last_login_ip_present=1
 fi
