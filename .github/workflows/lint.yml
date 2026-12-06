@@ -26,6 +26,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.3
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Python
@@ -43,13 +44,24 @@ jobs:
       - name: Install verification tools
         run: python -m pip install pre-commit==4.7.0 shellcheck-py==0.11.0.1
 
-      - name: Check PR title
-        if: github.event_name == 'pull_request' && runner.os == 'Linux'
+      - name: Check commit messages
+        if: runner.os == 'Linux'
         env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
         run: |
-          printf '%s\n' "$PR_TITLE" > "$RUNNER_TEMP/pr-title"
-          pre-commit run commitizen --hook-stage commit-msg --commit-msg-filename "$RUNNER_TEMP/pr-title"
+          : "${BASE_SHA:?Missing base commit}" "${HEAD_SHA:?Missing head commit}"
+          commit_range="$HEAD_SHA"
+          if [[ ! "$BASE_SHA" =~ ^0+$ ]]; then
+            commit_range="$BASE_SHA..$HEAD_SHA"
+          fi
+          git rev-list --no-merges --reverse "$commit_range" > "$RUNNER_TEMP/commits"
+          while IFS= read -r commit; do
+            printf 'Checking commit %s\n' "$commit"
+            git log -1 --format=%B "$commit" > "$RUNNER_TEMP/commit-message"
+            pre-commit run commitizen --hook-stage commit-msg --commit-msg-filename "$RUNNER_TEMP/commit-message"
+          done < "$RUNNER_TEMP/commits"
 
       - name: Run repository checks
         env:

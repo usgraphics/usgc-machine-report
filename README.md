@@ -46,16 +46,25 @@ Set `REPORT_BASH` to test a specific interpreter, such as `/opt/homebrew/bin/bas
 or `/bin/bash`. Python is only needed for checks.
 
 PRs to `master` and pushes to `master` run `make check` on Linux and macOS.
-PR titles must use Conventional Commits, such as `fix: correct memory usage`.
+CI also checks that new non-merge commit messages follow Conventional Commits,
+such as `fix: correct memory usage`. PR titles and branch names may use release
+names such as `dev/1.0.2`; they do not determine version bumps.
 
 ## Releases
 
-Require both lint/test checks before merging into `master`. Squash-merge using the
-checked PR title: `fix:` releases a patch, `feat:` a minor, and `!` or
-`BREAKING CHANGE:` a major. Other types normally don't trigger a release.
+Require both lint/test checks before merging into `master`. Merge or rebase to
+preserve the checked commit messages. If squash-merging, give the resulting commit
+a Conventional Commit message describing the combined changes, including any
+breaking changes.
 
-After a successful `master` check, semantic-release tags a version, updates
-`CHANGELOG.md`, and publishes a GitHub release with `machine_report.sh` attached.
+semantic-release determines version bumps from commit messages on `master` since
+the previous release: `fix:` and `perf:` release a patch, `feat:` a minor, and `!`
+or `BREAKING CHANGE:` a major. The highest applicable bump wins; other types
+normally don't trigger a release.
+
+After a successful `master` check, if the commits warrant a release,
+semantic-release tags a version, updates `CHANGELOG.md`, and publishes a GitHub
+release with `machine_report.sh` attached.
 Add a repo-scoped PAT as `SEMANTIC_RELEASE_TOKEN` with Contents read/write access;
 its owner must be allowed to push the changelog commit under your branch rules.
 
