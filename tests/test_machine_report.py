@@ -323,6 +323,19 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(set(rows["LOAD  1m"]), {"█", "░"})
         self.assertNotIn("...", rows["USAGE"])
 
+    def test_macos_shared_apfs_capacity(self):
+        self.platform("Darwin", "24.6.0")
+        self.command("df", {"-Pk /":
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+            "/dev/disk3s1s1 104857600 1048576 41943040 3% /"})
+        rows = self.report()
+        self.assertEqual(rows["VOLUME"], "60.00/100.00 GiB [60.00%]")
+        width = len(rows["DISK USAGE"])
+        self.assertEqual(rows["DISK USAGE"].count("█"), int(width * 0.6))
+        # Linux keeps df's used-block count instead of counting reserved blocks.
+        self.platform("Linux")
+        self.assertEqual(self.report()["VOLUME"], "1.00/100.00 GiB [1.00%]")
+
 
 if __name__ == "__main__":
     print(f"Testing with {BASH}")

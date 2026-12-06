@@ -476,7 +476,14 @@ if command -v zfs >/dev/null 2>&1 &&
 else
     # Thanks https://github.com/AnarchistHoneybun
     root_partition="/"
-    read -r root_total root_used < <(LC_ALL=C df -Pk "$root_partition" 2>/dev/null | awk 'NR==2 {print $2, $3}')
+    read -r root_total root_used root_available < <(
+        LC_ALL=C df -Pk "$root_partition" 2>/dev/null | awk 'NR==2 {print $2, $3, $4}')
+    if [ "$os_type" = Darwin ] && is_number "$root_total" && is_number "$root_available"; then
+        # APFS reports this volume's usage but shares capacity and free space.
+        # Include sibling volumes and snapshots by subtracting shared free space.
+        root_used=$(LC_ALL=C awk -v total="$root_total" -v available="$root_available" '
+            BEGIN {if (available <= total) printf "%.0f", total - available}')
+    fi
     disk_usage=$(format_usage "$root_used" "$root_total" 1048576)
 fi
 

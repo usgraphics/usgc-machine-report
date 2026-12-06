@@ -29,6 +29,7 @@ fi
 
 CPU counts are logical CPUs; memory usage is estimated from available pages.
 Capacities use GiB. Disk usage covers the root filesystem or configured ZFS dataset.
+On macOS, capacity minus shared free space includes APFS data volumes and snapshots.
 
 ## Checks
 
