@@ -197,6 +197,10 @@ is_number() {
     [[ $1 =~ ^[0-9]+([.][0-9]+)?$ ]]
 }
 
+is_positive_number() {
+    is_number "$1" && [[ $1 =~ [1-9] ]]
+}
+
 format_usage() {
     local used=$1 total=$2 divisor=$3
     if ! is_number "$used" || ! is_number "$total"; then
@@ -371,7 +375,9 @@ case "$os_type" in
             cpu_hypervisor=$(awk -F: '$1 == "Hypervisor vendor" {sub(/^[[:space:]]+/, "", $2); print $2; exit}' <<< "$cpu_info")
             cpu_cores=$(awk -F: '$1 == "CPU(s)" {print $2 + 0; exit}' <<< "$cpu_info")
             cpu_sockets=$(awk -F: '$1 == "Socket(s)" {print $2 + 0; exit}' <<< "$cpu_info")
-            cpu_freq_mhz=$(awk -F: '$1 == "CPU max MHz" {print $2 + 0; exit}' <<< "$cpu_info")
+            cpu_freq_mhz=$(awk -F: '$1 == "CPU max MHz" {
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit
+            }' <<< "$cpu_info")
             if [ -n "$cpu_info" ]; then cpu_hypervisor=${cpu_hypervisor:-Bare Metal}; fi
         fi
         if [ -r /proc/cpuinfo ]; then
@@ -387,18 +393,38 @@ case "$os_type" in
                 cpu_sockets=$(awk -F: '/^physical id[[:space:]]*:/ {sockets[$2]=1}
                     END {for (id in sockets) n++; if (n) print n}' /proc/cpuinfo)
             fi
-            cpu_current_mhz=$(awk -F: '/^cpu MHz[[:space:]]*:/ {print $2 + 0; exit}' /proc/cpuinfo)
-            cpu_freq_mhz=${cpu_current_mhz:-$cpu_freq_mhz}
+            cpu_current_mhz=$(awk -F: '/^cpu MHz[[:space:]]*:/ {
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit
+            }' /proc/cpuinfo)
+            if is_positive_number "$cpu_current_mhz"; then cpu_freq_mhz=$cpu_current_mhz; fi
+        fi
+        if ! is_positive_number "$cpu_freq_mhz"; then
+            # CPUFreq exposes kHz; prefer hardware readings, then scaling or maximum.
+            for cpu_freq_source in cpuinfo_cur_freq scaling_cur_freq cpuinfo_max_freq; do
+                for cpu_freq_file in /sys/devices/system/cpu/cpufreq/policy[0-9]*/"$cpu_freq_source" \
+                                     /sys/devices/system/cpu/cpu[0-9]*/cpufreq/"$cpu_freq_source"; do
+                    [ -r "$cpu_freq_file" ] || continue
+                    read -r cpu_freq_khz 2>/dev/null < "$cpu_freq_file"
+                    if is_positive_number "$cpu_freq_khz"; then
+                        cpu_freq_mhz=$(LC_ALL=C awk -v khz="$cpu_freq_khz" 'BEGIN {print khz / 1000}')
+                        break 2
+                    fi
+                done
+            done
         fi
         ;;
     Darwin|FreeBSD|OpenBSD|NetBSD|DragonFly)
         cpu_model=$(read_sysctl machdep.cpu.brand_string hw.model)
         cpu_cores=$(read_sysctl hw.logicalcpu hw.ncpu)
         cpu_sockets=$(read_sysctl hw.packages)
-        cpu_freq_hz=$(read_sysctl hw.cpufrequency)
-        if is_number "$cpu_freq_hz"; then
-            cpu_freq_mhz=$(LC_ALL=C awk -v hz="$cpu_freq_hz" 'BEGIN {print hz / 1000000}')
-        else
+        for cpu_freq_key in hw.cpufrequency hw.cpufrequency_max; do
+            cpu_freq_hz=$(read_sysctl "$cpu_freq_key")
+            if is_positive_number "$cpu_freq_hz"; then
+                cpu_freq_mhz=$(LC_ALL=C awk -v hz="$cpu_freq_hz" 'BEGIN {print hz / 1000000}')
+                break
+            fi
+        done
+        if ! is_positive_number "$cpu_freq_mhz"; then
             cpu_freq_mhz=$(read_sysctl dev.cpu.0.freq hw.clockrate hw.cpuspeed)
         fi
         cpu_guest=$(read_sysctl kern.vm_guest kern.hv_vmm_present)

@@ -28,6 +28,7 @@ fi
 - Edit the script directly to change the title, layout, or `zfs_filesystem`.
 
 CPU counts are logical CPUs; memory usage is estimated from available pages.
+CPU frequency can fall back to a reported maximum.
 Capacities use GiB. Disk usage covers the root filesystem or configured ZFS dataset.
 On macOS, capacity minus shared free space includes APFS data volumes and snapshots.
 

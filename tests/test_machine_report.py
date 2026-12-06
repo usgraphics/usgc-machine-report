@@ -19,6 +19,7 @@ UTF8_LOCALE = next(
 SYSTEM_FILES = (
     "/etc/os-release", "/usr/lib/os-release", "/etc/resolv.conf",
     "/proc/cpuinfo", "/proc/meminfo", "/proc/loadavg", "/proc/uptime",
+    "/sys/devices/system/cpu",
 )
 
 
@@ -145,6 +146,48 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(rows["CORES"], "16 vCPU(s) / 1 Socket(s)")
         self.assertEqual(rows["HYPERVISOR"], "N/A")
 
+    def test_linux_sysfs_cpu_frequency(self):
+        self.system_file("/proc/cpuinfo", "processor : 0\nHardware : ARM Cortex-A72\n")
+        self.command("lscpu", {"": "CPU(s): 4\nCPU max MHz: 0.0"})
+        for directory in ("cpu0/cpufreq", "cpufreq/policy4"):
+            for attribute in ("cpuinfo_cur_freq", "scaling_cur_freq", "cpuinfo_max_freq"):
+                with self.subTest(directory=directory, attribute=attribute):
+                    path = f"/sys/devices/system/cpu/{directory}/{attribute}"
+                    self.system_file(path, "1800000\n")
+                    rows = self.report()
+                    self.assertEqual(rows["CPU FREQ"], "1.80 GHz")
+                    self.assertEqual(rows["PROCESSOR"], "ARM Cortex-A72")
+                    (self.root / path.lstrip("/")).unlink()
+
+    def test_linux_sysfs_frequency_priority_and_invalid_values(self):
+        current = "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_cur_freq"
+        scaling = "/sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq"
+        maximum = "/sys/devices/system/cpu/cpufreq/policy4/cpuinfo_max_freq"
+        self.system_file(current, "1700000\n")
+        self.system_file(scaling, "1800000\n")
+        self.system_file(maximum, "2400000\n")
+        self.assertEqual(self.report()["CPU FREQ"], "1.70 GHz")
+        self.system_file(current, "0\n")
+        self.assertEqual(self.report()["CPU FREQ"], "1.80 GHz")
+        for value in ("", "0", "0.0", "-1000", "unknown", "1800000 kHz"):
+            with self.subTest(value=value):
+                self.system_file(scaling, value)
+                self.assertEqual(self.report()["CPU FREQ"], "2.40 GHz")
+        self.system_file(maximum, "unknown\n")
+        self.assertEqual(self.report()["CPU FREQ"], "N/A")
+
+    def test_linux_frequency_preserves_proc_and_lscpu(self):
+        self.linux()
+        self.system_file("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq",
+                         "1800000\n")
+        self.assertEqual(self.report()["CPU FREQ"], "2.40 GHz")
+        for value in ("", "0.0", "unknown", "2400 MHz"):
+            with self.subTest(value=value):
+                self.system_file("/proc/cpuinfo", f"processor : 0\ncpu MHz : {value}\n")
+                self.assertEqual(self.report()["CPU FREQ"], "3.60 GHz")
+        self.command("lscpu", {"": "CPU max MHz: 3600 MHz"})
+        self.assertEqual(self.report()["CPU FREQ"], "1.80 GHz")
+
     def test_legacy_linux_memory(self):
         self.linux()
         self.system_file("/proc/meminfo",
@@ -220,6 +263,22 @@ class ReportTests(unittest.TestCase):
         self.sysctl(values)
         self.assertEqual(self.report()["CPU FREQ"], "3.20 GHz")
 
+    def test_macos_maximum_cpu_frequency_fallback(self):
+        self.platform("Darwin")
+        for current in (None, "", "0", "0.0", "unknown", "3200000000 Hz"):
+            with self.subTest(current=current):
+                values = {"hw.cpufrequency_max": 3200000000}
+                if current is not None:
+                    values["hw.cpufrequency"] = current
+                self.sysctl(values)
+                self.assertEqual(self.report()["CPU FREQ"], "3.20 GHz")
+        self.sysctl({"hw.cpufrequency": 2800000000, "hw.cpufrequency_max": 3200000000})
+        self.assertEqual(self.report()["CPU FREQ"], "2.80 GHz")
+        for maximum in ("", "0", "0.0", "unknown"):
+            with self.subTest(maximum=maximum):
+                self.sysctl({"hw.cpufrequency_max": maximum})
+                self.assertEqual(self.report()["CPU FREQ"], "N/A")
+
     def test_freebsd_and_dragonfly(self):
         values = {
             "hw.model": "AMD EPYC", "hw.ncpu": 16, "hw.clockrate": 2600,
@@ -288,7 +347,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(rows["OS"], "OtherOS 1.2.3")
         self.assertEqual(rows["HOSTNAME"], "host.test")
         self.assertEqual(rows["MACHINE IP"], "No IP found")
-        for name in ("MEMORY", "VOLUME", "CORES", "LOAD  1m", "UPTIME", "LAST LOGIN"):
+        for name in ("MEMORY", "VOLUME", "CORES", "CPU FREQ", "LOAD  1m", "UPTIME", "LAST LOGIN"):
             self.assertEqual(rows[name], "N/A")
 
     def test_bsd_uptime_format_without_sysctl(self):
