@@ -1,59 +1,64 @@
-NOT MAINTAINED ON PURPOSE. DIG INTO THE SCRIPT AND ADAPT IT FOR YOUR OWN USE CASE. CUSTOMIZE IT TO YOUR HEARTS CONTENT.
-
 # TR-100 Machine Report
-SKU: TR-100, filed under Technical Reports (TR).
 
-What is it?
-A machine information report used at [United States Graphics Company](https://x.com/usgraphics)
-
-"Machine Report" is similar to Neofetch, but very basic. It's a bash script that's linked in the user's login startup script, `.bashrc` or `.bash_profile`; it displays useful machine information right in the terminal session. Typically, at U.S. Graphics Company, we use it for remote servers and Machine Report is displayed when a user logs into the server over ssh. See installation instructions on how to do this.
+A single Bash script that prints a compact machine summary. Originally built for
+[United States Graphics Company](https://x.com/usgraphics).
 
 <img src="https://github.com/usgraphics/TR-100/assets/8161031/2a8412dd-09de-45ff-8dfb-e5c6b6f19212" width="500" />
 
-# Software Philosophy
-Since it is a bash script, you've got the source code. Just modify that for your needs. No need for any abstractions, directly edit the code. No modules, no DSL, no config files, none of it. Single file for easy deployment. Only abstraction that's acceptable is variables at the top of the script to customize the system, but it should stay minimal. 
-
-Problem with providing tools with a silver spoon is that you kill the creativity of the users. Remember MySpace? Let people customize the hell out of it and share it. Central theme as you'll see is this:
-
-```
-ENCOURAGE USERS TO DIRECTLY EDIT THE SOURCE
-```
-
-When you build a templating engine, a config file, a bunch of switches, etc; it adds 1) bloat 2) complexity 3) limits customization because by definition, customization template engine is going to be less featureful than the source code itself. So let the users just edit the source. Keep it well organized.
-
-Another consideration is to avoid abstracting the source code at the expense of direct 1:1 readability. For e.g., the section "Machine Report" at the end of the bash script prints the output using `printf`—a whole bunch load of `printf` statements. There is no need to add loops or functions returning functions. What you see is roughly what will print. 1:1 mapping is important here for visual ID.
-
-# Design Philosophy
-Tabular, short, clear and concise. The tool's job is to inform the user of the current state of the system they are logging in or are operating. No emojis (except for the one used as a warning sign). No colors (as default, might add an option to add colors).
-
-# Assumed Setup
-This script is designed for us, for our internal use.
-
-- AMD EPYC CPU
-- Debian OS
-- ZFS installed on root partition
-- VMWare Hypervisor
-
-# Dependencies
-- `lscpu`
-
-If your system is different, things might break. Look up the offending line and you can try to fix it for your specific system.
-
-# Installation
-
-For login sessions over ssh, reference the script `~/.machine_report.sh` in your `.bashrc` file. Make sure the script is executable by running `chmod +x ~/.machine_report.sh`.
-
-Copy `machine_report.sh` from this repository and add it to `~/.machine_report.sh` ('.' for hidden file if you wish). Reference it in your `.bashrc` file as follows (example bashrc file):
+## Setup
 
 ```bash
-# This is your .bashrc file. 
-# Add the following lines anywhere in the file.
+bash machine_report.sh
+cp machine_report.sh ~/.machine_report.sh
+```
 
-# Run Machine Report only when in interactive mode
+To show the report in interactive sessions, add this to `.bashrc` or `.bash_profile`:
+
+```bash
 if [[ $- == *i* ]]; then
-    ~/.machine_report.sh
+    bash ~/.machine_report.sh
 fi
 ```
 
-# License
-BSD 3 Clause License, Copyright © 2024, U.S. Graphics, LLC. See [`LICENSE`](https://github.com/usgraphics/machine-report-staging/blob/master/LICENSE) file for license information.
+## Support and customization
+
+- Bash 3.2 and 5, including Homebrew Bash. Direct execution uses `bash` from `PATH`.
+- Linux, macOS, and BSD collectors; unavailable stats show `N/A`.
+- Requires `awk` and standard system tools. `lscpu` and ZFS tools are optional.
+- Edit the script directly to change the title, layout, or `zfs_filesystem`.
+
+CPU counts are logical CPUs; memory usage is estimated from available pages.
+Capacities use GiB. Disk usage covers the root filesystem or configured ZFS dataset.
+On macOS, capacity minus shared free space includes APFS data volumes and snapshots.
+
+## Checks
+
+```bash
+python3 -m pip install pre-commit==4.7.0 shellcheck-py==0.11.0.1
+make check
+```
+
+Checks include Bash syntax, ShellCheck, workflow linting, file hygiene, and tests.
+If you don't use shared Git hooks, run `pre-commit install` to enable pre-commit
+and Conventional Commit message checks locally.
+
+Set `REPORT_BASH` to test a specific interpreter, such as `/opt/homebrew/bin/bash`
+or `/bin/bash`. Python is only needed for checks.
+
+PRs to `master` and pushes to `master` run `make check` on Linux and macOS.
+PR titles must use Conventional Commits, such as `fix: correct memory usage`.
+
+## Releases
+
+Require both lint/test checks before merging into `master`. Squash-merge using the
+checked PR title: `fix:` releases a patch, `feat:` a minor, and `!` or
+`BREAKING CHANGE:` a major. Other types normally don't trigger a release.
+
+After a successful `master` check, semantic-release tags a version, updates
+`CHANGELOG.md`, and publishes a GitHub release with `machine_report.sh` attached.
+Add a repo-scoped PAT as `SEMANTIC_RELEASE_TOKEN` with Contents read/write access;
+its owner must be allowed to push the changelog commit under your branch rules.
+
+## License
+
+[BSD-3-Clause](LICENSE). Copyright © 2024, U.S. Graphics, LLC.
