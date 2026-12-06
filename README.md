@@ -34,15 +34,19 @@ On macOS, capacity minus shared free space includes APFS data volumes and snapsh
 ## Checks
 
 ```bash
-bash -n machine_report.sh
-shellcheck machine_report.sh
-python3 tests/test_machine_report.py
+python3 -m pip install pre-commit==4.7.0 shellcheck-py==0.11.0.1
+make check
 ```
 
-Set `REPORT_BASH` to test a specific interpreter, such as `/opt/homebrew/bin/bash`
-or `/bin/bash`. Tests require Python 3.8+; running the report does not.
+Checks include Bash syntax, ShellCheck, workflow linting, file hygiene, and tests.
+If you don't use shared Git hooks, run `pre-commit install` to enable pre-commit
+and Conventional Commit message checks locally.
 
-Native checks: macOS with Bash 5.3 and 3.2. Linux/BSD checks use fixtures.
+Set `REPORT_BASH` to test a specific interpreter, such as `/opt/homebrew/bin/bash`
+or `/bin/bash`. Python is only needed for checks.
+
+PRs to `master` and pushes to `master` run `make check` on Linux and macOS.
+PR titles must use Conventional Commits, such as `fix: correct memory usage`.
 
 ## License
 
